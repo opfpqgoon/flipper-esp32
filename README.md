@@ -43,6 +43,8 @@ control, and DTR asserted. DTR and RTS do not drive the target pins.
 - In UART settings, press **OK** to switch between USB port 1 and USB port 0.
   Port 0 temporarily replaces the Flipper CLI. Switching ports reconnects USB,
   so reopen the selected COM port on the computer afterward.
+  If USB is locked or in another mode, BOOT and EN still work. Close qFlipper
+  or the other USB session, then open UART Settings and press **OK** to retry.
 - Press **Down** from the main screen for the wiring pinout. Press **Back** to
   return from settings or pinout. Settings reset when the app is relaunched.
 

@@ -21,9 +21,15 @@ typedef enum {
 } BridgeScreen;
 
 typedef enum {
-    CommandSwitchPort,
+    CommandUsb,
     CommandExit,
 } BridgeCommand;
+
+typedef enum {
+    UsbReady,
+    UsbLocked,
+    UsbOtherMode,
+} BridgeUsbState;
 
 static const GpioPin* const boot_pin = &gpio_ext_pa7;
 static const GpioPin* const enable_pin = &gpio_ext_pa6;
@@ -47,6 +53,7 @@ typedef struct {
     atomic_uint host_baud;
     atomic_uint fixed_baud;
     atomic_uint usb_port;
+    atomic_uint usb_state;
     BridgeScreen screen;
     size_t baud_index;
     atomic_bool port_open;
@@ -194,9 +201,17 @@ static void draw_bridge(Canvas* canvas, void* context) {
         }
         canvas_draw_str(canvas, 2, 23, line);
         canvas_draw_str(canvas, 2, 34, "LEFT / RIGHT: Change baud");
-        const bool second_port = atomic_load(&bridge->usb_port) == 1;
-        canvas_draw_str(canvas, 2, 46, second_port ? "USB: Port 1 (second)" : "USB: Port 0 (CLI)");
-        canvas_draw_str(canvas, 2, 59, "OK: Switch USB port   BACK");
+        BridgeUsbState usb_state = atomic_load(&bridge->usb_state);
+        if(usb_state == UsbReady) {
+            const bool second_port = atomic_load(&bridge->usb_port) == 1;
+            canvas_draw_str(canvas, 2, 46, second_port ? "USB: Port 1 (second)" : "USB: Port 0 (CLI)");
+            canvas_draw_str(canvas, 2, 59, "OK: Switch USB port   BACK");
+        } else {
+            const char* status =
+                usb_state == UsbLocked ? "USB locked by another app" : "USB is in another mode";
+            canvas_draw_str(canvas, 2, 46, status);
+            canvas_draw_str(canvas, 2, 59, "OK: Retry USB   BACK");
+        }
     } else {
         draw_title(canvas, "ESP32 UART Bridge");
         canvas_draw_str(canvas, 2, 22, "LEFT: BOOT   OK: Latch");
@@ -224,9 +239,9 @@ static void bridge_input(InputEvent* event, void* context) {
             size_t step = event->key == InputKeyRight ? 1 : count - 1;
             bridge->baud_index = (bridge->baud_index + step) % count;
             atomic_store(&bridge->fixed_baud, baud_rates[bridge->baud_index]);
-            signal_worker(bridge, EventBaud);
+            if(atomic_load(&bridge->usb_state) == UsbReady) signal_worker(bridge, EventBaud);
         } else if(tapped && event->key == InputKeyOk) {
-            queue_command(bridge, CommandSwitchPort);
+            queue_command(bridge, CommandUsb);
         } else if(tapped && event->key == InputKeyBack) {
             bridge->screen = ScreenBridge;
         }
@@ -257,36 +272,48 @@ static void start_bridge(Bridge* bridge) {
     furi_thread_start(bridge->worker);
     furi_hal_serial_dma_rx_start(bridge->serial, uart_rx_callback, bridge, false);
     furi_hal_cdc_set_callbacks(port, &usb_callbacks, bridge);
-    signal_worker(bridge, EventBaud | EventUsbRx);
+    signal_worker(bridge, EventBaud);
 }
 
 static void stop_bridge(Bridge* bridge) {
     furi_hal_serial_dma_rx_stop(bridge->serial);
+    furi_hal_cdc_set_callbacks(atomic_load(&bridge->usb_port), NULL, NULL);
     signal_worker(bridge, EventStop);
     furi_thread_join(bridge->worker);
-    furi_hal_cdc_set_callbacks(atomic_load(&bridge->usb_port), NULL, NULL);
     furi_stream_buffer_reset(bridge->uart_rx);
 }
 
-static bool switch_port(Bridge* bridge, CliVcp* cli) {
+static BridgeUsbState connect_usb(Bridge* bridge, FuriHalUsbInterface** previous_usb) {
+    if(furi_hal_usb_is_locked()) return UsbLocked;
+
+    FuriHalUsbInterface* mode = furi_hal_usb_get_config();
+    if(mode && mode != &usb_cdc_single && mode != &usb_cdc_dual) return UsbOtherMode;
+
+    if(!furi_hal_usb_set_config(&usb_cdc_dual, NULL)) return UsbLocked;
+    furi_hal_usb_enable();
+    *previous_usb = mode;
+    start_bridge(bridge);
+    return UsbReady;
+}
+
+static bool switch_port(Bridge* bridge, CliVcp* cli, bool restore_cli) {
     if(furi_hal_usb_is_locked()) return false;
 
     uint8_t old_port = atomic_load(&bridge->usb_port);
     uint8_t new_port = 1 - old_port;
     stop_bridge(bridge);
-    if(new_port == 1) {
-        cli_vcp_enable(cli);
-    } else {
-        cli_vcp_disable(cli);
-    }
+    if(new_port == 0) cli_vcp_disable(cli);
+    if(new_port == 1 && restore_cli) cli_vcp_enable(cli);
 
     bool switched = furi_hal_usb_set_config(new_port ? &usb_cdc_dual : &usb_cdc_single, NULL);
     if(switched) {
         atomic_store(&bridge->usb_port, new_port);
-    } else if(old_port == 1) {
-        cli_vcp_enable(cli);
-    } else {
-        cli_vcp_disable(cli);
+    } else if(restore_cli) {
+        if(old_port == 1) {
+            cli_vcp_enable(cli);
+        } else {
+            cli_vcp_disable(cli);
+        }
     }
     start_bridge(bridge);
     return switched;
@@ -305,29 +332,18 @@ static void show_error(const char* message) {
 
 int32_t esp32_uart_bridge_app(void* context) {
     UNUSED(context);
-    FuriHalUsbInterface* previous_usb = furi_hal_usb_get_config();
-    // Start from the stock single-CDC mode so port 1 is available to the bridge.
-    if(previous_usb != &usb_cdc_single) {
-        show_error("USB mode unavailable");
-        return 0;
-    }
-
+    FuriHalUsbInterface* previous_usb = NULL;
     Bridge bridge = {0};
     bridge.serial = furi_hal_serial_control_acquire(FuriHalSerialIdUsart);
     if(!bridge.serial) {
         show_error("USART is in use");
         return 0;
     }
-    if(!furi_hal_usb_set_config(&usb_cdc_dual, NULL)) {
-        furi_hal_serial_control_release(bridge.serial);
-        show_error("USB is locked");
-        return 0;
-    }
-
     CliVcp* cli = furi_record_open(RECORD_CLI_VCP);
     atomic_init(&bridge.host_baud, DEFAULT_BAUD);
     atomic_init(&bridge.fixed_baud, 0);
     atomic_init(&bridge.usb_port, 1);
+    atomic_init(&bridge.usb_state, UsbOtherMode);
     atomic_init(&bridge.port_open, false);
     bridge.uart_rx = furi_stream_buffer_alloc(RX_BUFFER_SIZE, 1);
     bridge.worker = furi_thread_alloc_ex("ESP32Bridge", 1024, bridge_worker, &bridge);
@@ -339,7 +355,7 @@ int32_t esp32_uart_bridge_app(void* context) {
     furi_hal_gpio_init_simple(boot_pin, GpioModeOutputOpenDrain);
     furi_hal_gpio_init_simple(enable_pin, GpioModeOutputOpenDrain);
     furi_hal_serial_init(bridge.serial, DEFAULT_BAUD);
-    start_bridge(&bridge);
+    atomic_store(&bridge.usb_state, connect_usb(&bridge, &previous_usb));
 
     Gui* gui = furi_record_open(RECORD_GUI);
     view_port_draw_callback_set(bridge.viewport, draw_bridge, &bridge);
@@ -349,7 +365,11 @@ int32_t esp32_uart_bridge_app(void* context) {
         BridgeCommand command;
         furi_message_queue_get(bridge.commands, &command, FuriWaitForever);
         if(command == CommandExit) break;
-        if(!switch_port(&bridge, cli)) show_error("USB is locked");
+        if(atomic_load(&bridge.usb_state) != UsbReady) {
+            atomic_store(&bridge.usb_state, connect_usb(&bridge, &previous_usb));
+        } else if(!switch_port(&bridge, cli, previous_usb != NULL)) {
+            show_error("USB is locked");
+        }
         view_port_update(bridge.viewport);
     }
     gui_remove_view_port(gui, bridge.viewport);
@@ -359,10 +379,12 @@ int32_t esp32_uart_bridge_app(void* context) {
     furi_hal_gpio_write(enable_pin, true);
     furi_hal_gpio_init_simple(boot_pin, GpioModeAnalog);
     furi_hal_gpio_init_simple(enable_pin, GpioModeAnalog);
-    stop_bridge(&bridge);
-    bool was_dual = atomic_load(&bridge.usb_port) == 1;
-    bool usb_restored = !was_dual || furi_hal_usb_set_config(previous_usb, NULL);
-    if(!was_dual) cli_vcp_enable(cli);
+    bool usb_restored = true;
+    if(atomic_load(&bridge.usb_state) == UsbReady) {
+        stop_bridge(&bridge);
+        if(atomic_load(&bridge.usb_port) == 0 && previous_usb) cli_vcp_enable(cli);
+        usb_restored = furi_hal_usb_set_config(previous_usb, NULL);
+    }
     furi_record_close(RECORD_CLI_VCP);
     furi_hal_serial_deinit(bridge.serial);
     furi_hal_serial_control_release(bridge.serial);
