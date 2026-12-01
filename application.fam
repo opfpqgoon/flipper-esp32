@@ -1,0 +1,11 @@
+App(
+    appid="esp32_uart_bridge",
+    name="ESP32 UART Bridge",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="esp32_uart_bridge_app",
+    requires=["gui"],
+    stack_size=2048,
+    fap_category="GPIO",
+    fap_icon="uart_bridge_10px.png",
+    fap_version=(0, 2),
+)

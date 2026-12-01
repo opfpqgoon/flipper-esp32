@@ -1,0 +1,16 @@
+# Name, upstream HTTPS URL, SHA-256. The compiler archives also bundle SCons and Python.
+[sdk]
+version = "1.4.3"
+url = "https://update.flipperzero.one/builds/firmware/1.4.3/flipper-z-f7-sdk-1.4.3.zip"
+sha256 = "2e89e70c6b5770440cbf02f2ca01a2f8804e05ddb77f66afdd23ed2584740c7f"
+
+[toolchain]
+version = "39"
+
+[toolchain.aarch64-linux]
+url = "https://update.flipperzero.one/builds/toolchain/gcc-arm-none-eabi-12.3-aarch64-linux-flipper-39.tar.gz"
+sha256 = "d06c4b00233b39c3b45c1e14fed663d45ed6314a09f20c2af6ed179e2dce3849"
+
+[toolchain.x86_64-linux]
+url = "https://update.flipperzero.one/builds/toolchain/gcc-arm-none-eabi-12.3-x86_64-linux-flipper-39.tar.gz"
+sha256 = "c044c59233f66f6efcf854affe2d5e09dbad04d68709d513bc760b1d98895853"
