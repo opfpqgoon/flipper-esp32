@@ -105,3 +105,14 @@ release** when it is ready. Reruns refresh draft assets and leave published
 releases intact. To verify a download on
 Windows, compare the SHA-256 in the checksum file with PowerShell's
 `Get-FileHash .\esp32_uart_bridge.fap -Algorithm SHA256`.
+
+### Contributing
+
+Open a pull request for changes to `main`. Resolve review conversations and
+update the branch with the latest `main` before merging. GitHub requires the
+**PR lint / trusted main** status from GitHub Actions.
+
+The lint workflow runs from the base branch. It checks whitespace and parses
+changed Python, Flipper manifests, TOML, and lockfiles as data. Build and release
+automation runs on merged `main` commits and version tags. Run `make` locally
+to check compilation before opening a PR.
