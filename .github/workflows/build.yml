@@ -65,6 +65,6 @@ jobs:
             fi
           else
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --draft --title "ESP32 UART Bridge $tag" --generate-notes \
+              --draft --title "$tag" --generate-notes \
               --notes "Flipper Zero (F7), API 87.1." "${assets[@]}"
           fi
